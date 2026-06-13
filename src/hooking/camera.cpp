@@ -130,6 +130,17 @@ static glm::fvec3 ResolveGameplayAnchorPosition(const glm::fvec3& gameplayPos) {
 }
 
 static std::pair<glm::vec3, glm::fquat> BuildGameplayCameraPose(const glm::fvec3& gameplayPos, const glm::fquat& gameplayRot, OpenXR::EyeSide side) {
+    if (CemuHooks::UsesGameChaseCamera()) {
+        auto eyePoseOpt = TryGetAppliedEyePose(side);
+        if (!eyePoseOpt.has_value()) {
+            return { gameplayPos, gameplayRot };
+        }
+
+        // Game owns the chase camera; only apply a stereo IPD offset per eye.
+        glm::fvec3 eyePos = eyePoseOpt->first;
+        return { gameplayPos + (gameplayRot * eyePos), gameplayRot };
+    }
+
     glm::fvec3 basePos = ResolveGameplayAnchorPosition(gameplayPos);
     glm::fquat baseYaw = RenderUtils::swingTwistY(gameplayRot).second;
 
@@ -181,7 +192,7 @@ void CemuHooks::hook_UpdateCameraForGameplay(PPCInterpreter_t* hCPU) {
 
     Log::print<RENDERING>("Getting gameplay camera (pos = {})", oldCameraPosition);
 
-    if (IsFirstPerson()) {
+    if (IsFirstPerson() && !UsesGameChaseCamera()) {
         // remove verticality from the camera position to avoid pitch changes that aren't from the VR headset
         oldCameraPosition.y = oldCameraTarget.y;
     }
@@ -205,8 +216,7 @@ void CemuHooks::hook_UpdateCameraForGameplay(PPCInterpreter_t* hCPU) {
 
         // Todo: move those and their hooks in controls.cpp ?
         auto gameState = VRManager::instance().XR->m_gameState.load();
-        // Unreliable flag, need to investigate
-        gameState.is_climbing = HAS_FLAG(moveBits, PlayerMoveBitFlags::IS_SWIMMING_OR_CLIMBING | PlayerMoveBitFlags::IS_CLIMBING_WALL) || s_isLadderClimbing == 2;
+        gameState.is_climbing = IsClimbing();
         gameState.is_riding_mount = CemuHooks::IsRiding(false);
         gameState.is_paragliding = HAS_FLAG(moveBits, PlayerMoveBitFlags::IS_GLIDER_ACTIVE);
         VRManager::instance().XR->m_gameState.store(gameState);
@@ -263,6 +273,16 @@ void CemuHooks::hook_UpdateCameraForGameplay(PPCInterpreter_t* hCPU) {
         existingGameMtx = playerMtx4;
     }
 
+    if (UsesGameChaseCamera()) {
+        if (!TryUpdateGameplayCameraTarget(oldCameraPosition, oldCameraTarget, oldCameraUp)) {
+            return;
+        }
+
+        UpdateGameplayReferenceCameraMtx(s_wsCameraPosition, s_wsCameraRotation);
+        s_framesSinceLastCameraUpdate = 0;
+        return;
+    }
+
     // current VR headset camera matrix
     auto viewsOpt = VRManager::instance().XR->GetRenderer()->GetMiddlePose();
     if (!viewsOpt) {
@@ -301,7 +321,7 @@ void CemuHooks::hook_UpdateCameraForGameplay(PPCInterpreter_t* hCPU) {
 void CemuHooks::hook_AdjustGameplayCameraPivot(PPCInterpreter_t* hCPU) {
     hCPU->instructionPointer = hCPU->sprNew.LR;
 
-    if (IsThirdPerson() || !s_hasGameplayCameraTarget || GetFramesSinceLastCameraUpdate() > 4 || UseBlackBarsDuringEvents()) {
+    if (IsThirdPerson() || UsesGameChaseCamera() || !s_hasGameplayCameraTarget || GetFramesSinceLastCameraUpdate() > 4 || UseBlackBarsDuringEvents()) {
         return;
     }
 
@@ -731,10 +751,10 @@ void CemuHooks::hook_EndCameraSide(PPCInterpreter_t* hCPU) {
 void CemuHooks::hook_UseCameraDistance(PPCInterpreter_t* hCPU) {
     hCPU->instructionPointer = hCPU->sprNew.LR;
 
-    if (IsFirstPerson()) {
+    if (IsFirstPerson() && !UsesGameChaseCamera()) {
         hCPU->fpr[13].fp0 = 0.0f;
     }
-    else if (GetSettings().GetCameraMode() == CameraMode::THIRD_PERSON) {
+    else if (GetSettings().GetCameraMode() == CameraMode::THIRD_PERSON || UsesGameChaseCamera()) {
         hCPU->fpr[13].fp0 = GetSettings().thirdPlayerDistance;
     }
     else {
@@ -763,7 +783,7 @@ void CemuHooks::hook_CalculateModelOpacity(PPCInterpreter_t* hCPU) {
     hCPU->instructionPointer = hCPU->sprNew.LR;
 
     // overwrites return value to 1 if in first person mode
-    if (IsFirstPerson()) {
+    if (IsFirstPerson() && !UsesGameChaseCamera()) {
         hCPU->fpr[1].fp0 = 1.0f;
     }
 }
@@ -838,12 +858,12 @@ void CemuHooks::hook_ReplaceCameraMode(PPCInterpreter_t* hCPU) {
                     paramEntry.storedOriginalValue = true;
                 }
 
-                if (IsFirstPerson()) {
+                if (IsFirstPerson() && !UsesGameChaseCamera()) {
                     // set to zero in first person
                     *paramValueBE = 0.0f;
                 }
                 else {
-                    // restore original value in third person
+                    // restore original value in third person or while climbing
                     *paramValueBE = paramEntry.originalValue;
                 }
             }

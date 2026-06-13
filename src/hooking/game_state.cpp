@@ -120,6 +120,35 @@ bool CemuHooks::IsThirdPerson() {
     return !IsFirstPerson();
 }
 
+bool CemuHooks::IsClimbing() {
+    if (s_isLadderClimbing > 0) {
+        return true;
+    }
+
+    if (s_playerAddress == 0) {
+        return false;
+    }
+
+    Player actor = {};
+    readMemory(s_playerAddress, &actor);
+    PlayerMoveBitFlags moveBits = actor.moveBitFlags.getLE();
+
+    if (HAS_FLAG(moveBits, PlayerMoveBitFlags::IS_SWIMMING_OR_CLIMBING | PlayerMoveBitFlags::IS_CLIMBING_WALL)) {
+        return true;
+    }
+
+    // Ladder uses IS_SWIMMING_OR_CLIMBING without IS_SWIMMING or IS_CLIMBING_WALL.
+    if (HAS_FLAG(moveBits, PlayerMoveBitFlags::IS_SWIMMING_OR_CLIMBING) && !HAS_FLAG(moveBits, PlayerMoveBitFlags::IS_SWIMMING)) {
+        return true;
+    }
+
+    return false;
+}
+
+bool CemuHooks::UsesGameChaseCamera() {
+    return IsFirstPerson() && IsClimbing();
+}
+
 bool CemuHooks::UseBlackBarsDuringEvents() {
     if (!HasActiveCutscene() || IsFirstPerson()) {
         return false;

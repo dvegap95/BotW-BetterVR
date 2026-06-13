@@ -150,6 +150,8 @@ public:
     static std::optional<HybridEventSettings> GetFirstPersonSettingsForActiveEvent();
     static bool IsFirstPerson();
     static bool IsThirdPerson();
+    static bool IsClimbing();
+    static bool UsesGameChaseCamera();
     static bool UseBlackBarsDuringEvents();
     static bool IsScreenOpen(ScreenId screen);
     static bool IsScreenVisible(ScreenId screen);
